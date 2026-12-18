@@ -22,7 +22,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='鼠标电量',
+    name='MouseBattery',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

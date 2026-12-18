@@ -113,6 +113,11 @@ hid.HidD_FreePreparsedData.argtypes = [ctypes.c_void_p]
 hid.HidD_FreePreparsedData.restype = wt.BOOLEAN
 hid.HidP_GetCaps.argtypes = [ctypes.c_void_p, ctypes.POINTER(HIDP_CAPS)]
 hid.HidP_GetCaps.restype = wt.LONG
+# hid.dll 里获取报告描述符的导出名是 HidD_GetPhysicalDescriptor
+hid.HidD_GetPhysicalDescriptor.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.ULONG]
+hid.HidD_GetPhysicalDescriptor.restype = wt.BOOLEAN
+hid.HidD_GetFeature.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.ULONG]
+hid.HidD_GetFeature.restype = wt.BOOLEAN
 
 k32.CreateFileW.argtypes = [
     wt.LPCWSTR, wt.DWORD, wt.DWORD, ctypes.c_void_p, wt.DWORD, wt.DWORD, wt.HANDLE,
@@ -218,6 +223,7 @@ class Device:
         self.usage = 0
         self.in_len = 0
         self.out_len = 0
+        self.feature_len = 0
         self._load_caps()
 
     def _load_caps(self) -> None:
@@ -236,6 +242,7 @@ class Device:
                 self.usage = caps.Usage
                 self.in_len = caps.InputReportByteLength
                 self.out_len = caps.OutputReportByteLength
+                self.feature_len = caps.FeatureReportByteLength
         finally:
             hid.HidD_FreePreparsedData(pp)
 
@@ -270,6 +277,32 @@ class Device:
         got = self._transfer(k32.ReadFile, buf, self.in_len, timeout_ms)
         return buf.raw[:got]
 
+    def descriptor(self) -> bytes:
+        """设备自己的报告描述符（缓冲区尾部为 0，解析器会自然跳过）。"""
+        buf = ctypes.create_string_buffer(4096)
+        if not hid.HidD_GetPhysicalDescriptor(self._handle, buf, len(buf)):
+            return b""
+        return buf.raw
+
+    def get_feature(self, report_id: int, length: int) -> bytes | None:
+        if length <= 0:
+            return None
+        buf = ctypes.create_string_buffer(length)
+        if report_id:
+            buf[0] = bytes([report_id])
+        if not hid.HidD_GetFeature(self._handle, buf, length):
+            return None
+        return buf.raw[:length]
+
+    def battery_field(self) -> dict | None:
+        """标准电池电量字段（Generic Device Controls / Battery Strength）。"""
+        if self.feature_len <= 0:
+            return None
+        for field in parse_descriptor(self.descriptor()):
+            if field["page"] == 0x06 and field["usage"] == 0x20:
+                return field
+        return None
+
     def close(self) -> None:
         if getattr(self, "_event", None):
             k32.CloseHandle(self._event)
@@ -283,3 +316,85 @@ class Device:
 
     def __exit__(self, *exc):
         self.close()
+
+
+# ---------------------------------------------------------------- 描述符解析
+_TAG_COLLECTION = 0xA0
+_TAG_END_COLLECTION = 0xC0
+_MAIN_ITEMS = {0x80: "input", 0x90: "output", 0xB0: "feature"}
+
+
+def parse_descriptor(data: bytes) -> list[dict]:
+    """把 HID 报告描述符拆成字段表（每个 main item 的每个 usage 一项）。
+
+    只解码电量判断需要的 global/local 项，其余按长度跳过；
+    返回项的 bit_offset 是报告体内的位偏移（不含 Report ID 字节）。
+    """
+    fields: list[dict] = []
+    page = report_id = size = count = logical_max = 0
+    usages: list[int] = []
+    bit = 0
+    index = 0
+    total = len(data)
+    while index < total:
+        prefix = data[index]
+        if prefix == 0xFE:                       # long item
+            if index + 2 >= total:
+                break
+            index += 3 + data[index + 1]
+            continue
+        length = (0, 1, 2, 4)[prefix & 0x03]
+        tag = prefix & 0xFC
+        if index + 1 + length > total:
+            break
+        value = (int.from_bytes(data[index + 1:index + 1 + length], "little")
+                 if length else 0)
+        index += 1 + length
+        if tag == 0x04:                          # Usage Page
+            page = value
+        elif tag == 0x08:                        # Usage
+            usages.append(value)
+        elif tag == 0x24:                        # Logical Maximum
+            logical_max = value
+        elif tag == 0x74:                        # Report Size
+            size = value
+        elif tag == 0x84:                        # Report ID
+            report_id = value
+            bit = 0
+        elif tag == 0x94:                        # Report Count
+            count = value
+        elif tag in _MAIN_ITEMS:                 # Input / Output / Feature
+            kind = _MAIN_ITEMS[tag]
+            for slot in range(max(count, 1)):
+                usage = usages[slot] if slot < len(usages) else (
+                    usages[0] if len(usages) == 1 else None)
+                field_page = page
+                if usage is not None and usage > 0xFFFF:
+                    field_page, usage = usage >> 16, usage & 0xFFFF
+                fields.append({
+                    "kind": kind,
+                    "page": field_page,
+                    "usage": usage,
+                    "report_id": report_id,
+                    "bit_offset": bit,
+                    "size": size,
+                    "count": count,
+                    "logical_max": logical_max,
+                })
+                bit += size
+            usages = []
+        elif tag in (_TAG_COLLECTION, _TAG_END_COLLECTION):
+            usages = []
+    return fields
+
+
+def field_value(raw: bytes, field: dict) -> int:
+    """按字段的位偏移/位宽从报告里取出无符号值。"""
+    offset = field["bit_offset"] + (8 if field["report_id"] else 0)
+    value = 0
+    for index in range(field["size"]):
+        position = offset + index
+        if position // 8 >= len(raw):
+            break
+        value |= ((raw[position // 8] >> (position % 8)) & 1) << index
+    return value

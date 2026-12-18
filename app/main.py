@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 
-from app import protocol, taskbar
+from app import battery, taskbar
 
 MUTEX_NAME = "Local\\EweadnBatteryTaskbar"
 REFRESH_OK = 60.0
@@ -53,11 +53,11 @@ class Poller(threading.Thread):
                 break
             started = time.monotonic()
             try:
-                sample = protocol.read_sample()
+                sample = battery.read_sample()
             except Exception as exc:
                 log("读取异常: %s" % exc)
                 sample = None
-            log("刷新 %.2fs -> %s" % (time.monotonic() - started, protocol.describe(sample)))
+            log("刷新 %.2fs -> %s" % (time.monotonic() - started, battery.describe(sample)))
             self.widget.post_sample(sample)
             delay = REFRESH_OK if sample else REFRESH_FAIL
 
@@ -84,8 +84,8 @@ def _attach_console() -> None:
 
 def _print_once() -> int:
     _attach_console()
-    sample = protocol.read_sample()
-    text = protocol.describe(sample)
+    sample = battery.read_sample()
+    text = battery.describe(sample)
     if sys.stdout is not None:
         try:
             if hasattr(sys.stdout, "reconfigure"):

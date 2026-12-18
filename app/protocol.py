@@ -91,7 +91,8 @@ def candidates() -> list[str]:
         return []
     found = [p for p in paths if _PATH_KEY in p.lower()]
     found.sort(key=lambda p: 0 if "mi_02" in p.lower() else 1)
-    _candidates = found
+    if found:                       # 空结果不缓存，接收器重新插上后能再次发现
+        _candidates = found
     return found
 
 

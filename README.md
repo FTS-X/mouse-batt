@@ -1,93 +1,76 @@
-# 前行者 GS02 鼠标电量 —— 任务栏挂件
+# Mouse Battery Taskbar Widget
 
-从 2.4G 无线接收器读取鼠标电量，直接画在 **Windows 任务栏右端（托盘左侧）**：
-一个鼠标图标 + 百分比，右边缘一条竖线把挂件和托盘图标隔开。
+A tiny Windows widget that shows your wireless mouse battery right on the
+taskbar: mouse icon, percentage, and a thin divider. It is drawn with per-pixel
+transparency, so there is no window, no panel and no background block —
+wallpaper and acrylic show straight through.
 
-| 状态 | 数字颜色 |
-|---|---|
-| 充电中 | 绿色 `#26B260` |
-| 电量 ≤ 20% | 红色 `#E53935` |
-| 其余 | 浅色任务栏黑色 / 深色任务栏白色（自动跟随） |
+![preview](docs/preview.png)
 
-面板背景是从任务栏本身截取的像素，任务栏开了「透明效果」也不会露出色块；
-任务栏移动、换主题、改分辨率、缩放变化都会在 2 秒内自动重新对位。
+## Features
 
-## 使用
+- Sits just left of the system tray and follows the taskbar on any DPI and any
+  screen edge
+- Percentage color: **green** while charging, **red** at ≤ 20 %, otherwise
+  black or white depending on the taskbar brightness
+- Fully transparent background (GDI+, premultiplied alpha)
+- Left click refreshes immediately, right click opens the menu (refresh / exit)
+- Single instance, auto refresh every 60 s, retries every 6 s while the mouse
+  sleeps, reports itself again as soon as the receiver is plugged in
+- Never reads Input reports, so mouse movement data is untouched
 
-- 双击 `dist\鼠标电量.exe`，挂件出现在任务栏。
-- **左键**点挂件 → 立即刷新（平时 60 秒自动刷新一次，失败时 6 秒重试）。
-- **右键**点挂件 → 菜单「立即刷新 / 退出」。
-- 命令行：`鼠标电量.exe --read` 打印一次电量（`鼠标剩余电量 65%（ZN90）`）。
-- 接收器没插 / 鼠标关机休眠时显示灰色 `--`，恢复后自动回到实时电量。
-- 数字变绿只代表**设备自报充电中**；充满后设备会把标志归 0（此时黑色属正常）。
+## Supported devices
 
-日志：`%TEMP%\eweadn_battery.log`（超过 1 MB 自动轮转）。
+1. **EWEADN GS02** (receiver `249A:5C2F`) — vendor HID protocol on the vendor
+   collection (`UsagePage 0xFF01`): command `0x10` answers with the level in
+   byte 14 and the charging flag in byte 15; status frames are
+   `00 C0 <charging> <level>`.
+2. **Any HID device** that declares Battery Strength (`UsagePage 0x06`,
+   `Usage 0x20`) as a Feature report — read with `HidD_GetFeature`. This covers
+   most Bluetooth mice and many 2.4 GHz receivers.
 
-## 源码结构
+If neither source answers, the widget shows `--`.
 
-```
-main.py              入口（python main.py [--read]）
-app/winhid.py        Win32 HID 封装：SetupAPI 枚举、overlapped 收发（纯 ctypes）
-app/protocol.py      33 字节厂商帧的构造/解析、电量采样
-app/taskbar.py       任务栏挂件：定位、截屏背景、图标与文字绘制、右键菜单
-app/main.py          单实例、后台读取线程、日志
-```
+## Usage
 
-`hidwin.py` / `hidrd.py` 及根目录其余 `*.py`、`*.txt` 是当初的逆向探测脚本与记录，
-成品不再依赖它们，留作参考。
+Download `MouseBattery.exe` from the latest release and run it — no Python
+required.
 
-## 协议（逆向自实测）
+From source (Windows 10/11, Python 3.9+):
 
-接收器 `249A:5C2F`（XCTECH Wireless-Receiver）。鼠标/键盘顶层集合被 Windows 禁止
-用户态打开，**电量只能走厂商自定义接口**：
-
-| 项 | 值 |
-|---|---|
-| UsagePage / Usage | `0xFF01` / `0x10`（接口路径里的 `mi_02`） |
-| 报告长度 | IN/OUT 均 33 字节 |
-
-请求帧：
-
-```
-[0]    0x00
-[1]    命令 ID     0x10 = 读设备信息，0x91 = 读状态
-[2..3] 设备状态
-[4]    数据长度
-[5..]  数据
-[32]   校验：sum(整帧) & 0xFF == 0xFF
+```bat
+python main.py            :: taskbar widget
+python main.py --read     :: print the battery level once
 ```
 
-应答：
+## Build
 
-```
-0x10 -> 00 10 00 01 0B 5A 4E 39 30 85 01 25 01 00 5D 01 ... 1B
-                      └──── "ZN90" 型号 ───┘              │  └─ byte[15]=1 充电中
-                                                           └── byte[14]=0x5D=93%
-0x91 -> 00 C0 01 5E      byte[2]=1 充电中，byte[3]=0x5E=94%
+```bat
+pip install pyinstaller
+python -m PyInstaller MouseBattery.spec
 ```
 
-接收器会把主机发出的帧**镜像**回上行方向：镜像帧的 byte[4] 恒为 0、byte[2..3] 被改写成
-递增计数，因此「`byte[4] != 0`」就是真应答的判据（`app/protocol.py` 的 `parse`）。
+The result is a single `dist\MouseBattery.exe` (no console window, no
+third-party runtime dependencies).
 
-充电标志：`0x10` 帧的 `byte[15]`，以及状态帧 `00 C0 <充电> <电量>` 的 `byte[2]`。
-2026-12-18 拔插充电线实测，两者同步跳变：
+## Project layout
 
 ```
-09:19:15  00 c0 01 64            充电中，电量 0x64 = 100%
-09:19:17  00 10 ... 64 01 ...    同样 charging=1
-09:19:39  00 c0 01 62            电量掉到 98%
-09:21:42  00 10 ... 62 00 ...    设备结束充电，charging 回到 0（此时已充满）
+main.py                 entry point
+app/main.py             single instance, background poller, logging
+app/taskbar.py          widget window, GDI+ rendering, context menu
+app/battery.py          battery source selection
+app/protocol.py         EWEADN vendor protocol
+app/winhid.py           SetupAPI + HID I/O, report descriptor parser
+docs/preview.png        running sample
 ```
 
-> 鼠标休眠时接收器会继续返回**最后一次缓存值**（曾经滞后到 65%），拔插充电线
-> 或动一下鼠标唤醒后会立刻刷新成真实电量。收到充电事件时状态帧是设备主动推送的，
-> 平时靠轮询 `0x10` 即可。
+## Notes
 
-## 运行与打包
+- Log file: `%TEMP%\eweadn_battery.log`, rotated at 1 MB.
+- The taskbar is located through `Shell_TrayWnd` / `TrayNotifyWnd`, so the
+  widget follows the tray when the taskbar moves or changes size.
 
-```powershell
-python main.py              # 直接用 Python 跑
-python -m PyInstaller --noconfirm 鼠标电量.spec   # 产出 dist\鼠标电量.exe
-```
+## License
 
-打包为无控制台单文件（`console=False`），8 MB，无第三方运行时依赖。
+MIT

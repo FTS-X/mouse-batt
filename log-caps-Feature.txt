@@ -1,2 +1,0 @@
-﻿type=feature count=0  sizeof(HIDP_VALUE_CAPS)=64
-OK
