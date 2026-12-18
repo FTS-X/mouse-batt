@@ -56,12 +56,6 @@ MF_STRING, TPM_RIGHTBUTTON, TPM_RETURNCMD = 0x0, 0x0002, 0x0100
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-try:
-    dwmapi = ctypes.WinDLL("dwmapi")
-    dwmapi.DwmFlush.argtypes = []
-    dwmapi.DwmFlush.restype = ctypes.c_long
-except OSError:                       # 老系统没有 dwmapi
-    dwmapi = None
 
 
 class WNDCLASSW(ctypes.Structure):
@@ -217,6 +211,106 @@ gdi32.LineTo.restype = wt.BOOL
 k32.GetModuleHandleW.argtypes = [wt.LPCWSTR]
 k32.GetModuleHandleW.restype = wt.HMODULE
 
+# ---------------------------------------------------------------- GDI+（透明绘制）
+gdiplus = ctypes.WinDLL("gdiplus")
+
+
+class GdiplusStartupInput(ctypes.Structure):
+    _fields_ = [
+        ("GdiplusVersion", ctypes.c_uint32),
+        ("DebugEventCallback", ctypes.c_void_p),
+        ("SuppressBackgroundThread", ctypes.c_int),
+        ("SuppressExternalCodecs", ctypes.c_int),
+    ]
+
+
+class RECTF(ctypes.Structure):
+    _fields_ = [
+        ("X", ctypes.c_float), ("Y", ctypes.c_float),
+        ("Width", ctypes.c_float), ("Height", ctypes.c_float),
+    ]
+
+
+PIXEL_FORMAT_PRGB32 = 0x000E200B
+UNIT_PIXEL = 2
+SMOOTHING_ANTIALIAS = 4
+TEXT_ANTIALIAS = 4
+FONT_STYLE_REGULAR, FONT_STYLE_BOLD = 0, 1
+ALIGN_NEAR, LINE_ALIGN_CENTER = 0, 1
+
+_gdiplus_token = ctypes.c_size_t()
+_gdiplus_input = GdiplusStartupInput(1, None, 0, 0)
+
+gdiplus.GdiplusStartup.argtypes = [
+    ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(GdiplusStartupInput), ctypes.c_void_p,
+]
+gdiplus.GdiplusStartup.restype = ctypes.c_int
+gdiplus.GdipCreateBitmapFromScan0.argtypes = [
+    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+    ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+]
+gdiplus.GdipCreateBitmapFromScan0.restype = ctypes.c_int
+gdiplus.GdipGetImageGraphicsContext.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+gdiplus.GdipSetSmoothingMode.argtypes = [ctypes.c_void_p, ctypes.c_int]
+gdiplus.GdipSetTextRenderingHint.argtypes = [ctypes.c_void_p, ctypes.c_int]
+gdiplus.GdipCreateSolidFill.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
+gdiplus.GdipCreatePen1.argtypes = [ctypes.c_uint32, ctypes.c_float, ctypes.c_int,
+                                   ctypes.POINTER(ctypes.c_void_p)]
+gdiplus.GdipDrawEllipse.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_float,
+                                    ctypes.c_float, ctypes.c_float, ctypes.c_float]
+gdiplus.GdipDrawLine.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_float,
+                                 ctypes.c_float, ctypes.c_float, ctypes.c_float]
+gdiplus.GdipCreateFontFamilyFromName.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p,
+                                                 ctypes.POINTER(ctypes.c_void_p)]
+gdiplus.GdipCreateFont.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_int,
+                                   ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+gdiplus.GdipCreateStringFormat.argtypes = [ctypes.c_int, ctypes.c_int,
+                                           ctypes.POINTER(ctypes.c_void_p)]
+gdiplus.GdipSetStringFormatAlign.argtypes = [ctypes.c_void_p, ctypes.c_int]
+gdiplus.GdipSetStringFormatLineAlign.argtypes = [ctypes.c_void_p, ctypes.c_int]
+gdiplus.GdipDrawString.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int,
+                                   ctypes.c_void_p, ctypes.POINTER(RECTF),
+                                   ctypes.c_void_p, ctypes.c_void_p]
+for _fn in ("GdipDeleteBrush", "GdipDeletePen", "GdipDeleteFont", "GdipDeleteFontFamily",
+            "GdipDeleteStringFormat", "GdipDeleteGraphics", "GdipDisposeImage"):
+    getattr(gdiplus, _fn).argtypes = [ctypes.c_void_p]
+
+
+def _gdiplus_start() -> bool:
+    return gdiplus.GdiplusStartup(
+        ctypes.byref(_gdiplus_token), ctypes.byref(_gdiplus_input), None
+    ) == 0
+
+
+def _argb(color: tuple[int, int, int], alpha: int = 255) -> int:
+    return (alpha << 24) | (color[0] << 16) | (color[1] << 8) | color[2]
+
+
+def _draw_icon(gr, x: float, y: float, size: float,
+               color: tuple[int, int, int], style: str) -> None:
+    """鼠标/电池轮廓：GDI+ 描边，抗锯齿，背景保持透明。"""
+    pen = ctypes.c_void_p()
+    if gdiplus.GdipCreatePen1(_argb(color), max(2.0, size / 8.0), UNIT_PIXEL,
+                              ctypes.byref(pen)) != 0:
+        return
+    try:
+        if style == "battery":
+            gdiplus.GdipDrawEllipse(gr, pen, x + size * 0.18, y + size * 0.22,
+                                    size * 0.64, size * 0.74)
+        else:
+            left = x + size * 0.24
+            top = y + size * 0.04
+            width = size * 0.52
+            height = size * 0.92
+            gdiplus.GdipDrawEllipse(gr, pen, left, top, width, height)
+            split_y = top + height * 0.34
+            gdiplus.GdipDrawLine(gr, pen, left, split_y, left + width, split_y)
+            center = left + width / 2.0
+            gdiplus.GdipDrawLine(gr, pen, center, top + height * 0.12,
+                                 center, split_y - 1.0)
+    finally:
+        gdiplus.GdipDeletePen(pen)
+
 
 def _dpi_aware() -> None:
     """必须在创建任何窗口之前调用，否则任务栏坐标会被系统缩放。"""
@@ -303,37 +397,6 @@ def _colors(bg: tuple[int, int, int], level: int | None, charging: bool):
     else:
         fg = base
     return fg, base, _mix(bg, base, 0.35)
-
-
-def _draw_icon(hdc, x: int, y: int, size: int, color: tuple[int, int, int], style: str) -> None:
-    pen = gdi32.CreatePen(PS_SOLID, max(2, size // 8), _rgb(color))
-    old_pen = gdi32.SelectObject(hdc, pen)
-    old_brush = gdi32.SelectObject(hdc, gdi32.GetStockObject(NULL_BRUSH))
-    try:
-        if style == "battery":
-            left, right = x + int(size * 0.14), x + int(size * 0.82)
-            top, bottom = y + int(size * 0.24), y + int(size * 0.96)
-            radius = max(2, int(size * 0.16))
-            gdi32.RoundRect(hdc, left, top, right, bottom, radius, radius)
-            gdi32.Rectangle(
-                hdc, x + int(size * 0.38), y + int(size * 0.08),
-                x + int(size * 0.58), top,
-            )
-        else:
-            left, right = x + int(size * 0.22), x + int(size * 0.78)
-            top, bottom = y + int(size * 0.04), y + int(size * 0.96)
-            gdi32.RoundRect(hdc, left, top, right, bottom,
-                            right - left, max(4, int((bottom - top) * 0.62)))
-            split_y = top + int((bottom - top) * 0.34)      # 左右键分界
-            gdi32.MoveToEx(hdc, left + 1, split_y, None)
-            gdi32.LineTo(hdc, right - 1, split_y)
-            wheel_x = (left + right) // 2                    # 滚轮
-            gdi32.MoveToEx(hdc, wheel_x, top + int((bottom - top) * 0.10), None)
-            gdi32.LineTo(hdc, wheel_x, split_y - 2)
-    finally:
-        gdi32.SelectObject(hdc, old_pen)
-        gdi32.SelectObject(hdc, old_brush)
-        gdi32.DeleteObject(pen)
 
 
 class TaskbarWidget:
@@ -456,18 +519,48 @@ class TaskbarWidget:
         )
 
     # ------------------------------------------------------------ 绘制
+    def _font_px(self, height: int) -> float:
+        return max(12.0, height * 0.50)
+
+    def _draw_text(self, graphics, geo) -> None:
+        family = ctypes.c_void_p()
+        style = FONT_STYLE_REGULAR
+        if gdiplus.GdipCreateFontFamilyFromName(
+                "Segoe UI Semibold", None, ctypes.byref(family)) != 0:
+            family = ctypes.c_void_p()
+            if gdiplus.GdipCreateFontFamilyFromName(
+                    "Segoe UI", None, ctypes.byref(family)) != 0:
+                return
+            style = FONT_STYLE_BOLD
+        font = ctypes.c_void_p()
+        brush = ctypes.c_void_p()
+        fmt = ctypes.c_void_p()
+        try:
+            if gdiplus.GdipCreateFont(family, self._font_px(geo["h"]), style, UNIT_PIXEL,
+                                      ctypes.byref(font)) != 0:
+                return
+            if gdiplus.GdipCreateSolidFill(_argb(geo["fg"]), ctypes.byref(brush)) != 0:
+                return
+            if gdiplus.GdipCreateStringFormat(0, 0, ctypes.byref(fmt)) != 0:
+                return
+            gdiplus.GdipSetStringFormatAlign(fmt, ALIGN_NEAR)
+            gdiplus.GdipSetStringFormatLineAlign(fmt, LINE_ALIGN_CENTER)
+            left = float(PAD_LEFT + geo["icon"] + ICON_GAP)
+            rect = RECTF(left, 0.0, float(geo["w"]) - left - 2.0, float(geo["h"]))
+            gdiplus.GdipDrawString(graphics, geo["text"], -1, font,
+                                   ctypes.byref(rect), fmt, brush)
+        finally:
+            if fmt:
+                gdiplus.GdipDeleteStringFormat(fmt)
+            if brush:
+                gdiplus.GdipDeleteBrush(brush)
+            if font:
+                gdiplus.GdipDeleteFont(font)
+            if family:
+                gdiplus.GdipDeleteFontFamily(family)
+
     def _render(self, geo) -> bool:
         width, height = geo["w"], geo["h"]
-        # 先让出这块屏幕区域，再把任务栏本身截下来当背景：像素级无缝，
-        # 透明/亚克力任务栏也不会露出色块。
-        if self.visible:
-            user32.ShowWindow(self.hwnd, SW_HIDE)
-            self.visible = False
-        if dwmapi is not None:
-            try:
-                dwmapi.DwmFlush()
-            except Exception:
-                pass
         hdc_screen = user32.GetDC(None)
         if not hdc_screen:
             return False
@@ -480,47 +573,45 @@ class TaskbarWidget:
             user32.ReleaseDC(None, hdc_screen)
             return False
         old_bmp = gdi32.SelectObject(hdc, hbm)
+        bitmap = ctypes.c_void_p()
+        graphics = ctypes.c_void_p()
         try:
-            gdi32.BitBlt(hdc, 0, 0, width, height, hdc_screen, geo["x"], geo["y"], SRCCOPY)
+            ctypes.memset(bits, 0, width * height * 4)   # 全透明，只画图标和文字
+            if gdiplus.GdipCreateBitmapFromScan0(
+                    width, height, width * 4, PIXEL_FORMAT_PRGB32, bits,
+                    ctypes.byref(bitmap)) != 0:
+                return False
+            if gdiplus.GdipGetImageGraphicsContext(bitmap, ctypes.byref(graphics)) != 0:
+                return False
+            gdiplus.GdipSetSmoothingMode(graphics, SMOOTHING_ANTIALIAS)
+            gdiplus.GdipSetTextRenderingHint(graphics, TEXT_ANTIALIAS)
 
-            gdi32.SetBkMode(hdc, TRANSPARENT)
             icon = geo["icon"]
-            _draw_icon(hdc, PAD_LEFT, (height - icon) // 2, icon,
+            _draw_icon(graphics, float(PAD_LEFT), (height - icon) / 2.0, float(icon),
                        geo["icon_color"], ICON_STYLE)
+            self._draw_text(graphics, geo)
 
-            font = self._ensure_font(height)
-            gdi32.SelectObject(hdc, font)
-            gdi32.SetTextColor(hdc, _rgb(geo["fg"]))
-            text_rect = wt.RECT(PAD_LEFT + icon + ICON_GAP, 0, width - 1, height)
-            user32.DrawTextW(
-                hdc, geo["text"], -1, ctypes.byref(text_rect),
-                DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-            )
+            sep_pen = ctypes.c_void_p()
+            if gdiplus.GdipCreatePen1(_argb(geo["sep"]), 1.0, UNIT_PIXEL,
+                                      ctypes.byref(sep_pen)) == 0:
+                sep_x = float(width - SEP_GAP)
+                gdiplus.GdipDrawLine(graphics, sep_pen, sep_x, height * 0.30,
+                                     sep_x, height * 0.70)
+                gdiplus.GdipDeletePen(sep_pen)
 
-            sep_brush = gdi32.CreateSolidBrush(_rgb(geo["sep"]))
-            sep_x = width - SEP_GAP
-            user32.FillRect(
-                hdc,
-                ctypes.byref(wt.RECT(sep_x, int(height * 0.3), sep_x + 1, int(height * 0.7))),
-                sep_brush,
-            )
-            gdi32.DeleteObject(sep_brush)
-
-            # 屏幕 BitBlt 与 GDI 绘制都不写 alpha，统一强制成不透明
-            raw = bytearray(ctypes.string_at(bits, width * height * 4))
-            raw[3::4] = b"\xff" * (width * height)
-            ctypes.memmove(bits, bytes(raw), len(raw))
-
-            blend = BLENDFUNCTION(0, 0, 255, 1)      # AC_SRC_OVER + AC_SRC_ALPHA
+            blend = BLENDFUNCTION(0, 0, 255, 1)          # AC_SRC_OVER + AC_SRC_ALPHA
             dst = wt.POINT(geo["x"], geo["y"])
             size = wt.SIZE(width, height)
             src = wt.POINT(0, 0)
-            ok = user32.UpdateLayeredWindow(
+            return bool(user32.UpdateLayeredWindow(
                 self.hwnd, hdc_screen, ctypes.byref(dst), ctypes.byref(size),
                 hdc, ctypes.byref(src), 0, ctypes.byref(blend), 2,
-            )
-            return bool(ok)
+            ))
         finally:
+            if graphics:
+                gdiplus.GdipDeleteGraphics(graphics)
+            if bitmap:
+                gdiplus.GdipDisposeImage(bitmap)
             gdi32.SelectObject(hdc, old_bmp)
             gdi32.DeleteObject(hbm)
             gdi32.DeleteDC(hdc)
@@ -581,6 +672,9 @@ class TaskbarWidget:
     # ------------------------------------------------------------ 启动
     def run(self) -> int:
         _dpi_aware()
+        if not _gdiplus_start():
+            self.log("GDI+ 初始化失败")
+            return 4
         hinst = k32.GetModuleHandleW(None)
         self._cursor = user32.LoadCursorW(None, ctypes.c_void_p(IDC_ARROW))
         wc = WNDCLASSW()
