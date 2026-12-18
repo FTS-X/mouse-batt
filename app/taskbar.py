@@ -393,7 +393,7 @@ class TaskbarWidget:
             if self._font:
                 gdi32.DeleteObject(self._font)
             self._font = gdi32.CreateFontW(
-                size, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI",
+                size, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI",
             )
             self._font_size = size
         return self._font
