@@ -424,6 +424,9 @@ class TaskbarWidget:
         self._pending = sample
         if self.hwnd:
             user32.PostMessageW(self.hwnd, WM_APP_UPDATE, 0, 0)
+        else:
+            # 窗口还没创建：先落到 sample，run() 创建窗口后直接用
+            self.sample = sample
 
     def close(self) -> None:
         if self.hwnd:
@@ -695,6 +698,8 @@ class TaskbarWidget:
         if not self.hwnd:
             self.log("CreateWindowExW 失败 err=%d" % ctypes.get_last_error())
             return 3
+        if self._pending is not None:
+            self.sample = self._pending
         user32.SetTimer(self.hwnd, TIMER_LAYOUT, 2000, None)
         self._layout_and_render(force=True)
 
