@@ -30,7 +30,10 @@ WM_TIMER = 0x0113
 WM_LBUTTONUP = 0x0202
 WM_RBUTTONUP = 0x0205
 WM_MOUSEACTIVATE = 0x0021
+WM_SETCURSOR = 0x0020
 MA_NOACTIVATE = 3
+HTCLIENT = 1
+IDC_ARROW = 32512
 
 WS_POPUP = 0x80000000
 WS_EX_TOOLWINDOW = 0x00000080
@@ -165,6 +168,10 @@ user32.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
 user32.GetCursorPos.restype = wt.BOOL
 user32.SetForegroundWindow.argtypes = [wt.HWND]
 user32.SetForegroundWindow.restype = wt.BOOL
+user32.LoadCursorW.argtypes = [wt.HINSTANCE, ctypes.c_void_p]
+user32.LoadCursorW.restype = ctypes.c_void_p
+user32.SetCursor.argtypes = [ctypes.c_void_p]
+user32.SetCursor.restype = ctypes.c_void_p
 
 gdi32.CreateCompatibleDC.argtypes = [wt.HDC]
 gdi32.CreateCompatibleDC.restype = wt.HDC
@@ -345,6 +352,7 @@ class TaskbarWidget:
         self._proc = WNDPROC(self._wndproc)
         self._font = 0
         self._font_size = 0
+        self._cursor = 0
         self.on_refresh = lambda: None
         self.on_exit = self.close
 
@@ -544,6 +552,13 @@ class TaskbarWidget:
             if msg == WM_TIMER and wparam == TIMER_LAYOUT:
                 self._layout_and_render()
                 return 0
+            if msg == WM_SETCURSOR:
+                # 窗口类没设光标时 DefWindowProc 会给出忙碌光标（悬停一直转圈），
+                # 这里明确要求普通箭头。
+                if (lparam & 0xFFFF) == HTCLIENT:
+                    user32.SetCursor(self._cursor)
+                    return 1
+                return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
             if msg == WM_MOUSEACTIVATE:
                 return MA_NOACTIVATE
             if msg == WM_LBUTTONUP:
@@ -567,9 +582,11 @@ class TaskbarWidget:
     def run(self) -> int:
         _dpi_aware()
         hinst = k32.GetModuleHandleW(None)
+        self._cursor = user32.LoadCursorW(None, ctypes.c_void_p(IDC_ARROW))
         wc = WNDCLASSW()
         wc.lpfnWndProc = ctypes.cast(self._proc, ctypes.c_void_p).value
         wc.hInstance = hinst
+        wc.hCursor = self._cursor
         wc.lpszClassName = self.CLS
         if not user32.RegisterClassW(ctypes.byref(wc)):
             err = ctypes.get_last_error()
