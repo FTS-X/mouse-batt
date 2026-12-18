@@ -16,7 +16,7 @@ import time
 from app import battery, taskbar
 
 MUTEX_NAME = "Local\\EweadnBatteryTaskbar"
-REFRESH_OK = 60.0
+REFRESH_OK = 15.0
 REFRESH_FAIL = 6.0
 LOG_LIMIT = 1 << 20
 
@@ -36,7 +36,7 @@ def log(text: str) -> None:
 
 
 class Poller(threading.Thread):
-    """后台读电量：成功 60 秒一次，失败 6 秒重试，点击挂件可立即唤醒。"""
+    """后台读电量：成功 15 秒一次，失败 6 秒重试，点击挂件可立即唤醒。"""
 
     def __init__(self, widget: "taskbar.TaskbarWidget"):
         super().__init__(name="battery-poller", daemon=True)
