@@ -1,0 +1,285 @@
+# -*- coding: utf-8 -*-
+"""Win32 HID 访问层 —— 纯 ctypes，无第三方依赖。
+
+只保留电量读取需要的能力：枚举 HID 接口路径、打开一个接口、收发定长报告。
+句柄一律用 FILE_FLAG_OVERLAPPED 打开 —— 只有 overlapped 句柄上的 ReadFile
+才能真正超时，否则会永久阻塞到有数据为止。
+"""
+from __future__ import annotations
+
+import ctypes
+from ctypes import wintypes as wt
+
+hid = ctypes.WinDLL("hid.dll", use_last_error=True)
+setupapi = ctypes.WinDLL("setupapi.dll", use_last_error=True)
+k32 = ctypes.WinDLL("kernel32.dll", use_last_error=True)
+ole32 = ctypes.WinDLL("ole32.dll", use_last_error=True)
+
+DIGCF_PRESENT = 0x02
+DIGCF_DEVICEINTERFACE = 0x10
+ERROR_NO_MORE_ITEMS = 259
+ERROR_IO_PENDING = 997
+GENERIC_READ = 0x80000000
+GENERIC_WRITE = 0x40000000
+FILE_SHARE_READ = 0x1
+FILE_SHARE_WRITE = 0x2
+OPEN_EXISTING = 3
+FILE_FLAG_OVERLAPPED = 0x40000000
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+HIDP_STATUS_SUCCESS = 0x00110000
+GUID_DEVINTERFACE_HID = "{4D1E55B2-F16F-11CF-88CB-001111000030}"
+
+
+# ---------------------------------------------------------------- 结构体
+class GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", wt.DWORD),
+        ("Data2", wt.WORD),
+        ("Data3", wt.WORD),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+class SP_DEVICE_INTERFACE_DATA(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wt.DWORD),
+        ("InterfaceClassGuid", GUID),
+        ("Flags", wt.DWORD),
+        ("Reserved", ctypes.c_void_p),
+    ]
+
+
+class HIDD_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [
+        ("Size", wt.ULONG),
+        ("VendorID", wt.USHORT),
+        ("ProductID", wt.USHORT),
+        ("VersionNumber", wt.USHORT),
+    ]
+
+
+class HIDP_CAPS(ctypes.Structure):
+    _fields_ = [
+        ("Usage", wt.USHORT),
+        ("UsagePage", wt.USHORT),
+        ("InputReportByteLength", wt.USHORT),
+        ("OutputReportByteLength", wt.USHORT),
+        ("FeatureReportByteLength", wt.USHORT),
+        ("Reserved", wt.USHORT * 17),
+        ("NumberLinkCollectionNodes", wt.USHORT),
+        ("NumberInputButtonCaps", wt.USHORT),
+        ("NumberInputValueCaps", wt.USHORT),
+        ("NumberInputDataIndices", wt.USHORT),
+        ("NumberOutputButtonCaps", wt.USHORT),
+        ("NumberOutputValueCaps", wt.USHORT),
+        ("NumberOutputDataIndices", wt.USHORT),
+        ("NumberFeatureButtonCaps", wt.USHORT),
+        ("NumberFeatureValueCaps", wt.USHORT),
+        ("NumberFeatureDataIndices", wt.USHORT),
+    ]
+
+
+class OVERLAPPED(ctypes.Structure):
+    _fields_ = [
+        ("Internal", ctypes.c_void_p),
+        ("InternalHigh", ctypes.c_void_p),
+        ("Offset", wt.DWORD),
+        ("OffsetHigh", wt.DWORD),
+        ("hEvent", wt.HANDLE),
+    ]
+
+
+# ---------------------------------------------------------------- 绑定
+setupapi.SetupDiGetClassDevsW.argtypes = [ctypes.c_void_p, wt.LPCWSTR, wt.HWND, wt.DWORD]
+setupapi.SetupDiGetClassDevsW.restype = wt.HANDLE
+setupapi.SetupDiEnumDeviceInterfaces.argtypes = [
+    wt.HANDLE, ctypes.c_void_p, ctypes.c_void_p, wt.DWORD,
+    ctypes.POINTER(SP_DEVICE_INTERFACE_DATA),
+]
+setupapi.SetupDiEnumDeviceInterfaces.restype = wt.BOOL
+setupapi.SetupDiGetDeviceInterfaceDetailW.argtypes = [
+    wt.HANDLE, ctypes.POINTER(SP_DEVICE_INTERFACE_DATA), ctypes.c_void_p, wt.DWORD,
+    ctypes.POINTER(wt.DWORD), ctypes.c_void_p,
+]
+setupapi.SetupDiGetDeviceInterfaceDetailW.restype = wt.BOOL
+setupapi.SetupDiDestroyDeviceInfoList.argtypes = [wt.HANDLE]
+setupapi.SetupDiDestroyDeviceInfoList.restype = wt.BOOL
+
+hid.HidD_GetAttributes.argtypes = [wt.HANDLE, ctypes.POINTER(HIDD_ATTRIBUTES)]
+hid.HidD_GetAttributes.restype = wt.BOOLEAN
+hid.HidD_GetPreparsedData.argtypes = [wt.HANDLE, ctypes.POINTER(ctypes.c_void_p)]
+hid.HidD_GetPreparsedData.restype = wt.BOOLEAN
+hid.HidD_FreePreparsedData.argtypes = [ctypes.c_void_p]
+hid.HidD_FreePreparsedData.restype = wt.BOOLEAN
+hid.HidP_GetCaps.argtypes = [ctypes.c_void_p, ctypes.POINTER(HIDP_CAPS)]
+hid.HidP_GetCaps.restype = wt.LONG
+
+k32.CreateFileW.argtypes = [
+    wt.LPCWSTR, wt.DWORD, wt.DWORD, ctypes.c_void_p, wt.DWORD, wt.DWORD, wt.HANDLE,
+]
+k32.CreateFileW.restype = wt.HANDLE
+k32.CloseHandle.argtypes = [wt.HANDLE]
+k32.CloseHandle.restype = wt.BOOL
+k32.ReadFile.argtypes = [
+    wt.HANDLE, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD), ctypes.c_void_p,
+]
+k32.ReadFile.restype = wt.BOOL
+k32.WriteFile.argtypes = [
+    wt.HANDLE, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD), ctypes.c_void_p,
+]
+k32.WriteFile.restype = wt.BOOL
+k32.CreateEventW.argtypes = [ctypes.c_void_p, wt.BOOL, wt.BOOL, wt.LPCWSTR]
+k32.CreateEventW.restype = wt.HANDLE
+k32.ResetEvent.argtypes = [wt.HANDLE]
+k32.ResetEvent.restype = wt.BOOL
+k32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+k32.WaitForSingleObject.restype = wt.DWORD
+k32.CancelIoEx.argtypes = [wt.HANDLE, ctypes.c_void_p]
+k32.CancelIoEx.restype = wt.BOOL
+k32.GetOverlappedResult.argtypes = [
+    wt.HANDLE, ctypes.POINTER(OVERLAPPED), ctypes.POINTER(wt.DWORD), wt.BOOL,
+]
+k32.GetOverlappedResult.restype = wt.BOOL
+
+ole32.CLSIDFromString.argtypes = [wt.LPCWSTR, ctypes.POINTER(GUID)]
+ole32.CLSIDFromString.restype = ctypes.c_long
+
+
+def _guid(text: str) -> GUID:
+    g = GUID()
+    if ole32.CLSIDFromString(text, ctypes.byref(g)) != 0:
+        raise OSError("GUID 解析失败: %s" % text)
+    return g
+
+
+# ---------------------------------------------------------------- 枚举
+def enumerate_paths() -> list[str]:
+    r"""返回所有 HID 设备接口路径（\\?\hid#...）。"""
+    guid = _guid(GUID_DEVINTERFACE_HID)
+    hdev = setupapi.SetupDiGetClassDevsW(
+        ctypes.byref(guid), None, None, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE
+    )
+    if not hdev or hdev == INVALID_HANDLE_VALUE:
+        raise ctypes.WinError(ctypes.get_last_error())
+    paths: list[str] = []
+    try:
+        idx = 0
+        while True:
+            did = SP_DEVICE_INTERFACE_DATA()
+            did.cbSize = ctypes.sizeof(did)
+            if not setupapi.SetupDiEnumDeviceInterfaces(
+                hdev, None, ctypes.byref(guid), idx, ctypes.byref(did)
+            ):
+                err = ctypes.get_last_error()
+                if err == ERROR_NO_MORE_ITEMS:
+                    break
+                raise ctypes.WinError(err)
+            buf = ctypes.create_string_buffer(4096)
+            # SP_DEVICE_INTERFACE_DETAIL_DATA_W.cbSize：64 位 = 8，32 位 = 6
+            cb = 8 if ctypes.sizeof(ctypes.c_void_p) == 8 else 6
+            ctypes.cast(buf, ctypes.POINTER(wt.DWORD))[0] = cb
+            need = wt.DWORD(0)
+            ok = setupapi.SetupDiGetDeviceInterfaceDetailW(
+                hdev, ctypes.byref(did), ctypes.cast(buf, ctypes.c_void_p),
+                ctypes.sizeof(buf), ctypes.byref(need), None,
+            )
+            if ok:
+                # 路径紧跟 cbSize(DWORD, 4 字节) 之后，UTF-16LE、NUL 结尾。
+                # 不能用 .contents.DevicePath（c_wchar*1 只返回 1 个字符）。
+                path = buf.raw[4:].decode("utf-16-le", "ignore").split("\x00")[0]
+                if path:
+                    paths.append(path)
+            idx += 1
+    finally:
+        setupapi.SetupDiDestroyDeviceInfoList(hdev)
+    return paths
+
+
+# ---------------------------------------------------------------- 设备
+class Device:
+    """一个已打开的 HID 接口，收发定长报告，所有传输都有超时。"""
+
+    def __init__(self, path: str):
+        self.path = path
+        handle = k32.CreateFileW(
+            path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None,
+        )
+        if not handle or handle == INVALID_HANDLE_VALUE:
+            raise OSError(ctypes.get_last_error(), "打开 HID 接口失败: %s" % path)
+        self._handle = handle
+        self._event = k32.CreateEventW(None, True, False, None)
+        if not self._event:
+            k32.CloseHandle(self._handle)
+            raise OSError(ctypes.get_last_error(), "CreateEventW 失败")
+        self.vid = 0
+        self.pid = 0
+        self.usage_page = 0
+        self.usage = 0
+        self.in_len = 0
+        self.out_len = 0
+        self._load_caps()
+
+    def _load_caps(self) -> None:
+        attrs = HIDD_ATTRIBUTES()
+        attrs.Size = ctypes.sizeof(attrs)
+        if hid.HidD_GetAttributes(self._handle, ctypes.byref(attrs)):
+            self.vid = attrs.VendorID
+            self.pid = attrs.ProductID
+        pp = ctypes.c_void_p()
+        if not hid.HidD_GetPreparsedData(self._handle, ctypes.byref(pp)):
+            return
+        try:
+            caps = HIDP_CAPS()
+            if hid.HidP_GetCaps(pp, ctypes.byref(caps)) == HIDP_STATUS_SUCCESS:
+                self.usage_page = caps.UsagePage
+                self.usage = caps.Usage
+                self.in_len = caps.InputReportByteLength
+                self.out_len = caps.OutputReportByteLength
+        finally:
+            hid.HidD_FreePreparsedData(pp)
+
+    def _transfer(self, fn, buf, length: int, timeout_ms: int) -> int:
+        ov = OVERLAPPED()
+        ov.hEvent = self._event
+        k32.ResetEvent(self._event)
+        if fn(self._handle, buf, length, None, ctypes.byref(ov)):
+            got = wt.DWORD(length)
+            k32.GetOverlappedResult(self._handle, ctypes.byref(ov), ctypes.byref(got), False)
+            return got.value or length
+        err = ctypes.get_last_error()
+        if err != ERROR_IO_PENDING:
+            raise OSError(err, "HID 传输失败")
+        if k32.WaitForSingleObject(self._event, timeout_ms) != 0:
+            k32.CancelIoEx(self._handle, ctypes.byref(ov))
+            k32.WaitForSingleObject(self._event, 1000)   # 等取消落地，避免悬挂 IRP
+            raise TimeoutError("HID 传输超时 (%d ms)" % timeout_ms)
+        got = wt.DWORD(0)
+        if not k32.GetOverlappedResult(self._handle, ctypes.byref(ov), ctypes.byref(got), False):
+            raise OSError(ctypes.get_last_error(), "HID 传输完成失败")
+        return got.value
+
+    def write(self, data: bytes, timeout_ms: int = 1000) -> int:
+        buf = ctypes.create_string_buffer(bytes(data), len(data))
+        return self._transfer(k32.WriteFile, buf, len(data), timeout_ms)
+
+    def read(self, timeout_ms: int = 200) -> bytes:
+        if self.in_len <= 0:
+            raise ValueError("该接口没有 input 报告")
+        buf = ctypes.create_string_buffer(self.in_len)
+        got = self._transfer(k32.ReadFile, buf, self.in_len, timeout_ms)
+        return buf.raw[:got]
+
+    def close(self) -> None:
+        if getattr(self, "_event", None):
+            k32.CloseHandle(self._event)
+            self._event = None
+        if getattr(self, "_handle", None):
+            k32.CloseHandle(self._handle)
+            self._handle = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
