@@ -15,8 +15,8 @@ wallpaper and acrylic show straight through.
   black or white depending on the taskbar brightness
 - Fully transparent background (GDI+, premultiplied alpha)
 - Left click refreshes immediately, right click opens the menu (refresh / exit)
-- Single instance: listens to the device's status frames for instant updates,
-  falls back to a 15 s poll, retries every 6 s while the mouse sleeps
+- Single instance: queries the receiver every second and also listens to pushed
+  status frames, so plugging the charger shows up within about a second
 - Never reads Input reports, so mouse movement data is untouched
 
 ## Supported devices

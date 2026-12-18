@@ -18,6 +18,7 @@ from app import battery, protocol, taskbar, winhid
 MUTEX_NAME = "Local\\EweadnBatteryTaskbar"
 REFRESH_OK = 15.0
 REFRESH_FAIL = 6.0
+QUERY_INTERVAL = 1.0
 LOG_LIMIT = 1 << 20
 
 
@@ -83,7 +84,7 @@ class Poller(threading.Thread):
         return False
 
     def _session(self, dev) -> None:
-        """持续读上行报告（C0 状态帧即时生效），每 15 秒发一次 0x10 兜底。"""
+        """持续读上行报告（C0 状态帧即时生效），每秒发一次 0x10 查询。"""
         next_query = 0.0
         while not self.stopped:
             now = time.monotonic()
@@ -93,7 +94,7 @@ class Poller(threading.Thread):
                     dev.write(protocol.build_frame(protocol.CMD_INFO))
                 except (OSError, TimeoutError):
                     return
-                next_query = now + REFRESH_OK
+                next_query = now + QUERY_INTERVAL
             try:
                 frame = dev.read(250)
             except TimeoutError:
@@ -108,7 +109,7 @@ class Poller(threading.Thread):
                 self._last = key
                 self.widget.post_sample(sample)
                 log("刷新 -> %s" % battery.describe(sample))
-                next_query = time.monotonic() + REFRESH_OK
+                next_query = time.monotonic() + QUERY_INTERVAL
 
     def _poll_standard(self) -> None:
         """没有厂商接收器时，轮询标准 HID Battery Strength。"""
