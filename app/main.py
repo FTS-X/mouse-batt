@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 
-from app import battery, taskbar
+from app import battery, protocol, taskbar, winhid
 
 MUTEX_NAME = "Local\\EweadnBatteryTaskbar"
 REFRESH_OK = 15.0
@@ -36,30 +36,98 @@ def log(text: str) -> None:
 
 
 class Poller(threading.Thread):
-    """后台读电量：成功 15 秒一次，失败 6 秒重试，点击挂件可立即唤醒。"""
+    """常驻监听：设备主动推送的状态帧即时更新，15 秒查询一次兜底。"""
 
     def __init__(self, widget: "taskbar.TaskbarWidget"):
         super().__init__(name="battery-poller", daemon=True)
         self.widget = widget
         self.wake = threading.Event()
         self.stopped = False
+        self._last = None
 
     def run(self) -> None:
-        delay = 0.2
         while not self.stopped:
-            if self.wake.wait(delay):
-                self.wake.clear()
-            if self.stopped:
-                break
-            started = time.monotonic()
             try:
-                sample = battery.read_sample()
+                handled = self._run_vendor()
             except Exception as exc:
                 log("读取异常: %s" % exc)
-                sample = None
-            log("刷新 %.2fs -> %s" % (time.monotonic() - started, battery.describe(sample)))
+                handled = False
+            if self.stopped:
+                break
+            if handled:
+                continue
+            self._poll_standard()
+            if self.stopped:
+                break
+            self.wake.wait(REFRESH_OK if self._last else REFRESH_FAIL)
+            self.wake.clear()
+
+    def _run_vendor(self) -> bool:
+        """打开厂商接口并常驻监听。设备不在返回 False，会话结束返回 True。"""
+        for path in protocol.candidates():
+            try:
+                with winhid.Device(path) as dev:
+                    if dev.usage_page not in (0, protocol.VENDOR_USAGE_PAGE):
+                        continue
+                    if dev.in_len < 16 or dev.out_len < 16:
+                        continue
+                    started = time.monotonic()
+                    self._session(dev)
+                    if time.monotonic() - started < 1.0:
+                        protocol.reset_candidates()
+                        return False
+                    return True
+            except (OSError, TimeoutError):
+                continue
+        protocol.reset_candidates()
+        return False
+
+    def _session(self, dev) -> None:
+        """持续读上行报告（C0 状态帧即时生效），每 15 秒发一次 0x10 兜底。"""
+        next_query = 0.0
+        while not self.stopped:
+            now = time.monotonic()
+            if now >= next_query or self.wake.is_set():
+                self.wake.clear()
+                try:
+                    dev.write(protocol.build_frame(protocol.CMD_INFO))
+                except (OSError, TimeoutError):
+                    return
+                next_query = now + REFRESH_OK
+            try:
+                frame = dev.read(250)
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            sample = protocol.parse(frame)
+            if sample is None:
+                continue
+            key = (sample.level, sample.charging)
+            if key != self._last:
+                self._last = key
+                self.widget.post_sample(sample)
+                log("刷新 -> %s" % battery.describe(sample))
+                next_query = time.monotonic() + REFRESH_OK
+
+    def _poll_standard(self) -> None:
+        """没有厂商接收器时，轮询标准 HID Battery Strength。"""
+        try:
+            level = battery.standard_level()
+        except Exception as exc:
+            log("读取异常: %s" % exc)
+            level = None
+        if level is None:
+            if self._last is not None:
+                self._last = None
+                self.widget.post_sample(None)
+                log("刷新 -> 未检测到设备")
+            return
+        if self._last != (level, False):
+            self._last = (level, False)
+            sample = protocol.Sample(level, False, "hid", "")
             self.widget.post_sample(sample)
-            delay = REFRESH_OK if sample else REFRESH_FAIL
+            log("刷新 -> %s" % battery.describe(sample))
 
     def trigger(self) -> None:
         self.wake.set()

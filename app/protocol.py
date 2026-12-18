@@ -101,6 +101,12 @@ def candidates() -> list[str]:
     return found
 
 
+def reset_candidates() -> None:
+    """接收器可能已拔插，下次重新枚举。"""
+    global _candidates
+    _candidates = None
+
+
 def _drain(dev: winhid.Device, seconds: float = 0.05) -> None:
     end = time.monotonic() + seconds
     while time.monotonic() < end:
