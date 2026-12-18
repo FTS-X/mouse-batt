@@ -13,8 +13,13 @@
     [32]   校验：sum(整帧) & 0xFF == 0xFF
 
 应答：
-    0x10 -> 00 10 00 01 <len> "ZN90" ... byte[14]=电量% byte[15]=充电
-    0x91 -> 00 C0 <充电> <电量%>
+    0x10 -> 00 10 00 01 <len> "ZN90" ... byte[14]=电量% byte[15]=放电标志
+    0x91 -> 00 C0 <放电标志> <电量%>
+
+注意 byte[15] / C0 帧的 byte[2] 是「电池供电标志」，不是充电标志：
+    0 = 充电器在位（充电中）
+    1 = 未充电，电池供电
+拔掉充电器后该位由 0 变 1（2026-12-18 实测）。
 
 接收器会把主机发出的帧镜像回上行方向。镜像帧 byte[4] 恒为 0（请求帧没填长度）、
 byte[2..3] 被改写成递增计数，所以「byte[4] != 0」是真信息应答的判据。
@@ -71,12 +76,12 @@ def parse(frame: bytes) -> Sample | None:
     if frame[1] == CMD_INFO and frame[4] > 0:      # 镜像帧的 byte[4] 恒为 0
         level = frame[14]
         if level <= 100:
-            return Sample(level, frame[15] != 0, "info", _model(frame))
+            return Sample(level, frame[15] == 0, "info", _model(frame))
         return None
     if frame[1] == REPLY_STATUS:
         level = frame[3]
         if level <= 100:
-            return Sample(level, frame[2] != 0, "status")
+            return Sample(level, frame[2] == 0, "status")
     return None
 
 
