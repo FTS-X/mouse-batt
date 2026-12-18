@@ -23,8 +23,8 @@ wallpaper and acrylic show straight through.
 
 1. **EWEADN GS02** (receiver `249A:5C2F`) — vendor HID protocol on the vendor
    collection (`UsagePage 0xFF01`): command `0x10` answers with the level in
-   byte 14 and the charging flag in byte 15; status frames are
-   `00 C0 <charging> <level>`.
+   byte 14 and a **discharge flag** in byte 15 (`0` = charger present, `1` =
+   running on battery); status frames are `00 C0 <discharge> <level>`.
 2. **Any HID device** that declares Battery Strength (`UsagePage 0x06`,
    `Usage 0x20`) as a Feature report — read with `HidD_GetFeature`. This covers
    most Bluetooth mice and many 2.4 GHz receivers.
