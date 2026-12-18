@@ -15,7 +15,7 @@ wallpaper and acrylic show straight through.
   black or white depending on the taskbar brightness
 - Fully transparent background (GDI+, premultiplied alpha)
 - Left click refreshes immediately, right click opens the menu (refresh / exit)
-- Single instance, auto refresh every 60 s, retries every 6 s while the mouse
+- Single instance, auto refresh every 15 s, retries every 6 s while the mouse
   sleeps, reports itself again as soon as the receiver is plugged in
 - Never reads Input reports, so mouse movement data is untouched
 
